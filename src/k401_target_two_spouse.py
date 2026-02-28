@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Optional
 
 
-DEFAULT_BRACKETS_PATH = Path("resources") / "federal_brackets.json"
+DEFAULT_BRACKETS_PATH = Path("resources") / "federal_tax_brackets.json"
 
 
 # -----------------------------
@@ -78,6 +78,7 @@ class HouseholdInputs:
     bracket_buffer: float = 0.0
     filing_status: str = "mfj"
     tax_year: Optional[int] = None
+    allocation_strategy: str = "proportional_room"
 
 
 # -----------------------------
@@ -288,7 +289,7 @@ def plan_two_spouse(household: HouseholdInputs, spouse1: SpouseInputs, spouse2: 
     s1_capacity = max(0.0, s1["annual_limit_total"] - s1_baseline_annual)
     s2_capacity = max(0.0, s2["annual_limit_total"] - s2_baseline_annual)
 
-    s1_extra, s2_extra = proportional_allocate(extra_needed, [s1_capacity, s2_capacity])
+    s1_extra, s2_extra = allocate_extra( extra_needed, [s1_capacity, s2_capacity], household.allocation_strategy,)
 
     s1_annual_target = s1_baseline_annual + s1_extra
     s2_annual_target = s2_baseline_annual + s2_extra
@@ -358,6 +359,7 @@ def plan_two_spouse(household: HouseholdInputs, spouse1: SpouseInputs, spouse2: 
             "bracket_buffer": household.bracket_buffer,
             "filing_status": household.filing_status,
             "tax_year": household.tax_year,
+            "allocation_strategy": household.allocation_strategy,
             "agi_target": agi_goal,
             "other_income": household.other_income,
             "other_above_line_deductions": household.other_above_line_deductions,
@@ -368,16 +370,16 @@ def plan_two_spouse(household: HouseholdInputs, spouse1: SpouseInputs, spouse2: 
             "target_total_contribution": household_target_total,
             "achieved_total_contribution": achieved_household_total,
             "shortfall": shortfall,
-        },
+            },
         "spouse1": {
-            **s1,
-            "contributed_so_far": spouse1.contributed_so_far,
-            "annual_target_contribution": s1_annual_target,
-            "remaining_target_contribution": s1_remaining_target,
-            "recommended_per_paycheck": s1_per_pay,
-            "recommended_current_rate": s1_rate_now,
-            "recommended_current_rate_percent": s1_rate_now * 100.0,
-            "annual_equivalent_rate": s1_annual_rate_equiv,
+                **s1,
+                "contributed_so_far": spouse1.contributed_so_far,
+                "annual_target_contribution": s1_annual_target,
+                "remaining_target_contribution": s1_remaining_target,
+                "recommended_per_paycheck": s1_per_pay,
+                "recommended_current_rate": s1_rate_now,
+                "recommended_current_rate_percent": s1_rate_now * 100.0,
+                "annual_equivalent_rate": s1_annual_rate_equiv,
             "annual_equivalent_rate_percent": s1_annual_rate_equiv * 100.0,
             "even_rate_to_hit_limit_percent": s1_even_limit_rate * 100.0,
         },
@@ -417,6 +419,7 @@ def print_household_report(results: dict) -> None:
         print(f"Bracket buffer:                         ${h['bracket_buffer']:,.2f}")
 
     print(f"Effective target taxable income:        ${h['target_taxable_income']:,.2f}")
+    print(f"Allocation strategy:                     {h['allocation_strategy']}")
     print(f"Target AGI:                             ${h['agi_target']:,.2f}")
     print(f"Other income:                           ${h['other_income']:,.2f}")
     print(f"Other above-line deductions:            ${h['other_above_line_deductions']:,.2f}")
@@ -467,20 +470,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--filing-status", type=str, choices=["mfj"], default="mfj", help="Currently only mfj is supported.")
     p.add_argument("--tax-year", type=int, default=None, help="Required with --top-bracket-rate.")
     p.add_argument("--bracket-buffer", type=float, default=0.0, help="Dollar buffer below the selected bracket top.")
-    p.add_argument(
-        "--brackets-json",
-        type=Path,
-        default=DEFAULT_BRACKETS_PATH,
+    p.add_argument( "--brackets-json", type=Path, default=DEFAULT_BRACKETS_PATH,
         help="Path to federal bracket JSON file. Default: resources/federal_brackets.json",
     )
 
     # Shared household inputs
     p.add_argument("--deductions", type=float, required=True, help="Standard or itemized deductions.")
     p.add_argument("--other-income", type=float, default=0.0, help="Other household income included in AGI.")
-    p.add_argument(
-        "--other-above-line-deductions",
-        type=float,
-        default=0.0,
+    p.add_argument( "--other-above-line-deductions", type=float, default=0.0,
         help="Household above-the-line deductions excluding employee 401(k) deferrals.",
     )
 
@@ -512,6 +509,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--match-cap2", type=float, default=None)
     p.add_argument("--true-up2", action="store_true")
 
+    p.add_argument("--allocation-strategy", type=str, choices=["proportional_room", "max_spouse1", "max_spouse2"], 
+                   default="proportional_room",
+                   help="Strategy for allocating extra needed contribution beyond match minimums. Default: proportional_room."
+    )
+
     return p
 
 
@@ -521,6 +523,41 @@ def build_match_formula(match_rate: Optional[float], match_cap: Optional[float])
     if match_rate is None or match_cap is None:
         raise ValueError("You must provide both match rate and match cap together.")
     return MatchFormula(match_rate=match_rate, max_matched_employee_rate=match_cap)
+
+
+def priority_allocate(extra_needed: float, capacities: list[float], priority_index: int) -> list[float]:
+    """
+    Allocate extra_needed by filling one spouse first, then the other.
+    priority_index = 0 means spouse1 first
+    priority_index = 1 means spouse2 first
+    """
+    allocations = [0.0 for _ in capacities]
+    remaining = max(0.0, extra_needed)
+
+    first = priority_index
+    second = 1 - priority_index
+
+    grant_first = min(remaining, capacities[first])
+    allocations[first] += grant_first
+    remaining -= grant_first
+
+    if remaining > 1e-9:
+        grant_second = min(remaining, capacities[second])
+        allocations[second] += grant_second
+        remaining -= grant_second
+
+    return allocations
+
+
+def allocate_extra(extra_needed: float, capacities: list[float], strategy: str) -> list[float]:
+    if strategy == "proportional_room":
+        return proportional_allocate(extra_needed, capacities)
+    if strategy == "max_spouse1":
+        return priority_allocate(extra_needed, capacities, priority_index=0)
+    if strategy == "max_spouse2":
+        return priority_allocate(extra_needed, capacities, priority_index=1)
+
+    raise ValueError(f"Unknown allocation strategy: {strategy}")
 
 
 def main() -> None:
@@ -600,6 +637,7 @@ def main() -> None:
         bracket_buffer=args.bracket_buffer,
         filing_status=args.filing_status,
         tax_year=args.tax_year,
+        allocation_strategy=args.allocation_strategy,
     )
 
     results = plan_two_spouse(household, spouse1, spouse2)

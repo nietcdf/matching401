@@ -1,0 +1,21 @@
+python3 k401_target_two_spouse.py \
+  --top-bracket-rate 0.24 \
+  --tax-year 2026 \
+  --bracket-buffer 3000 \
+  --allocation-strategy proportional_room \
+  --deductions 30000 \
+  --other-income 8000 \
+  --salary1 172000 \
+  --employee-limit1 24500 \
+  --catch-up-limit1 8000 \
+  --contributed-so-far1 5000 \
+  --paychecks-remaining1 12 \
+  --match-rate1 1.0 \
+  --match-cap1 0.1 \
+  --salary2 140000 \
+  --employee-limit2 24500 \
+  --catch-up-limit2 0 \
+  --contributed-so-far2 3000 \
+  --paychecks-remaining2 12 \
+  --match-rate2 1.0 \
+  --match-cap2 0.06
