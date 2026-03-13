@@ -64,7 +64,8 @@ class PensionInputs:
     member_years: float
     spouse_years: float
     annual_discount_rate: float
-    annual_cola_rate: float
+    annual_cola_rate: float = 0.0
+    annual_reduction_rate: float = 0.0
 
 
 @dataclass
@@ -83,26 +84,39 @@ def monthly_discount_rate(r): return (1+r)**(1/12)-1
 def monthly_growth_rate(g): return (1+g)**(1/12)-1
 
 
-def nominal_growing(payment, months, cola):
+def nominal_adjusted(payment, months, cola, reduction):
     if months <= 0: return 0
     gm = monthly_growth_rate(cola)
+    rm = monthly_growth_rate(reduction)
+
     total = 0
     p = payment
+
+    print(f"Starting nominal calculation: payment={payment}, months={months}, cola={cola:.2%}, reduction={reduction:.2%}")
     for _ in range(months):
         total += p
-        p *= (1+gm)
+        p *= (1 + gm)
+        p *= (1 - rm)
+        print(f"total {total:.2f}, next payment {p:.2f}")
+    print(f"Ending nominal calculation: payment={payment}, months={months}, cola={cola:.2%}, reduction={reduction:.2%}")
+
     return total
 
 
-def pv_growing(payment, months, discount, cola, defer=0):
+def pv_adjusted(payment, months, discount, cola, reduction, defer=0):
     if months <= 0: return 0
     rm = monthly_discount_rate(discount)
     gm = monthly_growth_rate(cola)
+    red = monthly_growth_rate(reduction)
+
     pv = 0
     p = payment
+
     for i in range(1, months+1):
         pv += p / ((1+rm)**(defer+i))
-        p *= (1+gm)
+        p *= (1 + gm)
+        p *= (1 - red)
+
     return pv
 
 
@@ -113,18 +127,21 @@ def calculate_pension(inputs: PensionInputs) -> PensionResult:
 
     survivor_monthly = inputs.joint_monthly * inputs.survivor_percent
 
-    nominal_mo = nominal_growing(inputs.member_only_monthly, member_months, inputs.annual_cola_rate)
-    nominal_joint_member = nominal_growing(inputs.joint_monthly, member_months, inputs.annual_cola_rate)
+    nominal_mo = nominal_adjusted(inputs.member_only_monthly, member_months, inputs.annual_cola_rate, inputs.annual_reduction_rate)
+    nominal_joint_member = nominal_adjusted(inputs.joint_monthly, member_months, inputs.annual_cola_rate, inputs.annual_reduction_rate)
 
     cola_m = monthly_growth_rate(inputs.annual_cola_rate)
     survivor_start = inputs.joint_monthly * ((1+cola_m)**member_months) * inputs.survivor_percent
 
-    nominal_joint_surv = nominal_growing(survivor_start, survivor_months, inputs.annual_cola_rate)
+    nominal_joint_surv = nominal_adjusted(survivor_start, survivor_months, inputs.annual_cola_rate, inputs.annual_reduction_rate)
     nominal_joint = nominal_joint_member + nominal_joint_surv
 
-    pv_mo = pv_growing(inputs.member_only_monthly, member_months, inputs.annual_discount_rate, inputs.annual_cola_rate)
-    pv_joint_member = pv_growing(inputs.joint_monthly, member_months, inputs.annual_discount_rate, inputs.annual_cola_rate)
-    pv_joint_surv = pv_growing(survivor_start, survivor_months, inputs.annual_discount_rate, inputs.annual_cola_rate, defer=member_months)
+    pv_mo = pv_adjusted(inputs.member_only_monthly, member_months, 
+                        inputs.annual_discount_rate, inputs.annual_cola_rate, inputs.annual_reduction_rate)
+    pv_joint_member = pv_adjusted(inputs.joint_monthly, member_months, inputs.annual_discount_rate, 
+                                  inputs.annual_cola_rate, inputs.annual_reduction_rate)
+    pv_joint_surv = pv_adjusted(survivor_start, survivor_months, inputs.annual_discount_rate, 
+                                inputs.annual_cola_rate, inputs.annual_reduction_rate, defer=member_months)
     pv_joint = pv_joint_member + pv_joint_surv
 
     rec_nominal = "Member-only" if nominal_mo > nominal_joint else "Joint-and-Survivor"
@@ -160,9 +177,9 @@ class PensionGUI:
     def _init_vars(self):
         self.member_only_var = tk.StringVar(value="3200")
         self.joint_var = tk.StringVar(value="2800")
-        self.survivor_var = tk.StringVar(value="50%")
+        self.survivor_var = tk.StringVar(value="100%")
 
-        self.member_age_var = tk.StringVar(value="65")
+        self.member_age_var = tk.StringVar(value="62")
         self.member_sex_var = tk.StringVar(value="Male")
 
         self.spouse_age_var = tk.StringVar(value="63")
@@ -170,6 +187,8 @@ class PensionGUI:
 
         self.discount_var = tk.StringVar(value="3%")
         self.cola_var = tk.StringVar(value="2%")
+        self.reduction_var = tk.StringVar(value="0%")   
+        
 
     def _build(self):
         frame = ttk.Frame(self.root, padding=10)
@@ -218,6 +237,10 @@ class PensionGUI:
         ttk.Entry(form, textvariable=self.cola_var, width=10).grid(row=r, column=1)
         r += 1
 
+        ttk.Label(form, text="Reduction rate").grid(row=r, column=0, sticky="w", padx=8, pady=4)
+        ttk.Entry(form, textvariable=self.reduction_var, width=10).grid(row=r, column=1)
+        r += 1
+
         # Buttons
         btn_frame = ttk.Frame(frame)
         btn_frame.pack(pady=8)
@@ -255,6 +278,7 @@ class PensionGUI:
                 spouse_years=s_exp,
                 annual_discount_rate=parse_rate(self.discount_var.get()),
                 annual_cola_rate=parse_rate(self.cola_var.get()),
+                annual_reduction_rate=parse_rate(self.reduction_var.get()),
             )
 
             result = calculate_pension(inputs)
@@ -345,6 +369,7 @@ def generate_discount_sensitivity_table(inputs: PensionInputs,
             spouse_years=inputs.spouse_years,
             annual_discount_rate=r,
             annual_cola_rate=inputs.annual_cola_rate,
+            annual_reduction_rate=inputs.annual_reduction_rate
         )
         res = calculate_pension(test_inputs)
 
